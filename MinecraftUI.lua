@@ -3034,17 +3034,26 @@ function Library:CreateWindow(options)
 	end
 
 	local dragging = false
-	local dragStartMouse = Vector2.new(0, 0)
-	local dragStartAbs = Vector2.new(0, 0)
+	local dragKind = nil
+	local lastPointer = Vector2.new(0, 0)
+	local buttonPressed = false
+
+	local function markButtonPressed(input)
+		if isClickInput(input) then
+			buttonPressed = true
+		end
+	end
+	closeBtn.InputBegan:Connect(markButtonPressed)
+	minBtn.InputBegan:Connect(markButtonPressed)
 
 	titlebar.InputBegan:Connect(function(input)
 		if not isClickInput(input) then return end
 		local m = pointerPos(input)
-		if pointInGui(m, closeBtn) or pointInGui(m, minBtn) then return end
+		if buttonPressed or pointInGui(m, closeBtn) or pointInGui(m, minBtn) then return end
 		dragging = true
 		moved = true
-		dragStartMouse = m
-		dragStartAbs = root.AbsolutePosition
+		dragKind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
+		lastPointer = Vector2.new(m.X, m.Y)
 	end)
 
 	titlebar.InputEnded:Connect(function(input)
@@ -3054,30 +3063,55 @@ function Library:CreateWindow(options)
 	end)
 
 	window:_track(UserInputService.InputChanged:Connect(function(input)
-		if not dragging then return end
+		if not dragging or not dragKind then return end
 		local t = input.UserInputType
-		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
-			local m = pointerPos(input)
-			local size = root.AbsoluteSize
-			local vp = viewport()
-			local nx = dragStartAbs.X + (m.X - dragStartMouse.X)
-			local ny = dragStartAbs.Y + (m.Y - dragStartMouse.Y)
-			if minimized then
-				-- Collapsed window: horizontal movement only.
-				local mrg = screenMargin(vp)
-				local maxX = math.max(mrg, vp.X - size.X - mrg)
-				nx = clamp(nx, mrg, maxX)
-				ny = dragStartAbs.Y
-			else
-				nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
-			end
-			root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
+		if dragKind == "touch" then
+			if t ~= Enum.UserInputType.Touch then return end
+		elseif dragKind == "mouse" then
+			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.MouseButton1 then return end
+		else
+			return
 		end
+
+		-- Use InputObject.Delta when present: touch and mouse events can report
+		-- Position in different spaces on mobile, and mixing them makes the
+		-- window jump away on the first move of a tap.
+		local m = pointerPos(input)
+		local dx, dy
+		local delta = input.Delta
+		if delta and type(delta.X) == "number" and type(delta.Y) == "number" then
+			dx, dy = delta.X, delta.Y
+		elseif m then
+			dx = m.X - lastPointer.X
+			dy = m.Y - lastPointer.Y
+		end
+		if m then
+			lastPointer = Vector2.new(m.X, m.Y)
+		end
+		if not dx or not dy or (dx == 0 and dy == 0) then return end
+
+		local size = root.AbsoluteSize
+		local vp = viewport()
+		local absPos = root.AbsolutePosition
+		local nx = absPos.X + dx
+		local ny = absPos.Y + dy
+		if minimized then
+			-- Collapsed window: horizontal movement only, top stays put.
+			local mrg = screenMargin(vp)
+			local maxX = math.max(mrg, vp.X - size.X - mrg)
+			nx = clamp(nx, mrg, maxX)
+			ny = absPos.Y
+		else
+			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
+		end
+		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
 	end))
 
 	window:_track(UserInputService.InputEnded:Connect(function(input)
-		if dragging and isClickInput(input) then
+		if isClickInput(input) then
 			dragging = false
+			dragKind = nil
+			buttonPressed = false
 		end
 	end))
 
