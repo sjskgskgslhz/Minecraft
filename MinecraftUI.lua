@@ -3037,7 +3037,8 @@ function Library:CreateWindow(options)
 
 	local dragging = false
 	local dragKind = nil
-	local lastPointer = Vector2.new(0, 0)
+	local dragStartMouse = Vector2.new(0, 0)
+	local dragStartAbs = Vector2.new(0, 0)
 	local buttonPressed = false
 
 	local function markButtonPressed(input)
@@ -3061,12 +3062,14 @@ function Library:CreateWindow(options)
 		dragging = true
 		moved = true
 		dragKind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
-		lastPointer = Vector2.new(m.X, m.Y)
+		dragStartMouse = Vector2.new(m.X, m.Y)
+		dragStartAbs = root.AbsolutePosition
 	end)
 
 	titlebar.InputEnded:Connect(function(input)
 		if isClickInput(input) then
 			dragging = false
+			dragKind = nil
 		end
 	end)
 
@@ -3074,6 +3077,8 @@ function Library:CreateWindow(options)
 		if not dragging or not dragKind then return end
 		local t = input.UserInputType
 		if dragKind == "touch" then
+			-- Ignore mouse movement while a touch drag is active, otherwise
+			-- mobile clients mix coordinate spaces and the window jumps away.
 			if t ~= Enum.UserInputType.Touch then return end
 		elseif dragKind == "mouse" then
 			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.MouseButton1 then return end
@@ -3081,34 +3086,19 @@ function Library:CreateWindow(options)
 			return
 		end
 
-		-- Use InputObject.Delta when present: touch and mouse events can report
-		-- Position in different spaces on mobile, and mixing them makes the
-		-- window jump away on the first move of a tap.
 		local m = pointerPos(input)
-		local dx, dy
-		local delta = input.Delta
-		if delta and type(delta.X) == "number" and type(delta.Y) == "number" then
-			dx, dy = delta.X, delta.Y
-		elseif m then
-			dx = m.X - lastPointer.X
-			dy = m.Y - lastPointer.Y
-		end
-		if m then
-			lastPointer = Vector2.new(m.X, m.Y)
-		end
-		if not dx or not dy or (dx == 0 and dy == 0) then return end
+		if not m then return end
 
 		local size = root.AbsoluteSize
 		local vp = viewport()
-		local absPos = root.AbsolutePosition
-		local nx = absPos.X + dx
-		local ny = absPos.Y + dy
+		local nx = dragStartAbs.X + (m.X - dragStartMouse.X)
+		local ny = dragStartAbs.Y + (m.Y - dragStartMouse.Y)
 		if minimized then
 			-- Collapsed window: horizontal movement only, top stays put.
 			local mrg = screenMargin(vp)
 			local maxX = math.max(mrg, vp.X - size.X - mrg)
 			nx = clamp(nx, mrg, maxX)
-			ny = absPos.Y
+			ny = dragStartAbs.Y
 		else
 			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
 		end
