@@ -10,14 +10,14 @@
     If MinecraftUI.lua is not in the workspace, the loader below downloads it
     from the public GitHub raw URL. You can also run this whole demo directly
     from GitHub:
-      loadstring(game:HttpGet("https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/main/Example.lua"))()
+      loadstring(game:HttpGet("https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/refs/heads/main/Example.lua"))()
 ]]
 
 --==============================================================================
 -- 1. Load the library
 --==============================================================================
 
-local LIB_URL = "https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/main/MinecraftUI.lua"
+local LIB_URL = "https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/refs/heads/main/MinecraftUI.lua"
 local LIB_PATHS = {
 	"MinecraftUI.lua",
 	"roblox-ui/MinecraftUI.lua",

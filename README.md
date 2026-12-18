@@ -106,7 +106,7 @@ loadstring(readfile("Example.lua"))()
 Также пример можно запустить одной строкой прямо с GitHub RAW (репозиторий публичный):
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/main/Example.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/refs/heads/main/Example.lua"))()
 ```
 
 Что показывает пример:
