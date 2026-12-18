@@ -2122,7 +2122,7 @@ function Tab:CreateSection(title, tip)
 	label.frame.AnchorPoint = Vector2.new(0, 0.5)
 	label.frame.Position = UDim2.fromOffset(14, 25)
 	self._window:_attachTooltip(header, tip)
-	return setmetatable({ _tab = self, _header = header }, Section)
+	return setmetatable({ _tab = self, _header = header, _items = {} }, Section)
 end
 
 function Tab:CreateButton(opts) return createButton(self, opts) end
@@ -2136,17 +2136,32 @@ function Tab:CreateParagraph(opts) return createParagraph(self, opts) end
 function Tab:CreateLabel(opts) return createLabel(self, opts) end
 function Tab:CreateDivider() return createDivider(self) end
 
-function Section:CreateButton(opts) return createButton(self._tab, opts) end
-function Section:CreateToggle(opts) return createToggle(self._tab, opts) end
-function Section:CreateSlider(opts) return createSlider(self._tab, opts) end
-function Section:CreateDropdown(opts) return createDropdown(self._tab, opts) end
-function Section:CreateTextbox(opts) return createTextbox(self._tab, opts) end
-function Section:CreateKeybind(opts) return createKeybind(self._tab, opts) end
-function Section:CreateColorPicker(opts) return createColorPicker(self._tab, opts) end
-function Section:CreateParagraph(opts) return createParagraph(self._tab, opts) end
-function Section:CreateLabel(opts) return createLabel(self._tab, opts) end
-function Section:CreateDivider() return createDivider(self._tab) end
+function Section:_add(obj)
+	obj._section = self
+	self._items[#self._items + 1] = obj
+	return obj
+end
+
+function Section:CreateButton(opts) return self:_add(createButton(self._tab, opts)) end
+function Section:CreateToggle(opts) return self:_add(createToggle(self._tab, opts)) end
+function Section:CreateSlider(opts) return self:_add(createSlider(self._tab, opts)) end
+function Section:CreateDropdown(opts) return self:_add(createDropdown(self._tab, opts)) end
+function Section:CreateTextbox(opts) return self:_add(createTextbox(self._tab, opts)) end
+function Section:CreateKeybind(opts) return self:_add(createKeybind(self._tab, opts)) end
+function Section:CreateColorPicker(opts) return self:_add(createColorPicker(self._tab, opts)) end
+function Section:CreateParagraph(opts) return self:_add(createParagraph(self._tab, opts)) end
+function Section:CreateLabel(opts) return self:_add(createLabel(self._tab, opts)) end
+function Section:CreateDivider() return self:_add(createDivider(self._tab)) end
 function Section:Destroy()
+	if self._destroyed then return end
+	self._destroyed = true
+	for i = #self._items, 1, -1 do
+		local obj = self._items[i]
+		if type(obj) == "table" and type(obj.Destroy) == "function" then
+			pcall(obj.Destroy, obj)
+		end
+	end
+	self._items = {}
 	if self._header then
 		self._header:Destroy()
 	end
@@ -2934,6 +2949,7 @@ function Library:CreateWindow(options)
 
 	local winScale = 1
 	local moved = false
+	local minimized = false
 
 	local function applyScale(animateIntro)
 		local vp = viewport()
@@ -2947,15 +2963,11 @@ function Library:CreateWindow(options)
 		end
 		if not moved then
 			root.Position = UDim2.fromOffset(vp.X / 2, vp.Y / 2)
-		else
+		elseif minimized then
 			local sz = root.Size
 			local absW = sz.X.Offset * target
-			local absH = sz.Y.Offset * target
-			local cx = root.Position.X.Offset
-			local cy = root.Position.Y.Offset
-			local tlX = clamp(cx - absW / 2, -absW + 100, vp.X - 100)
-			local tlY = clamp(cy - absH / 2, 0, math.max(0, vp.Y - 40))
-			root.Position = UDim2.fromOffset(tlX + absW / 2, tlY + absH / 2)
+			local tlX = clamp(root.Position.X.Offset - absW / 2, -absW + 100, vp.X - 100)
+			root.Position = UDim2.fromOffset(tlX + absW / 2, root.Position.Y.Offset)
 		end
 	end
 
@@ -2993,9 +3005,14 @@ function Library:CreateWindow(options)
 		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
 			local m = pointerPos(input)
 			local size = root.AbsoluteSize
-			local vp = viewport()
-			local nx = clamp(dragStartAbs.X + (m.X - dragStartMouse.X), -size.X + 100, vp.X - 100)
-			local ny = clamp(dragStartAbs.Y + (m.Y - dragStartMouse.Y), 0, math.max(0, vp.Y - 40))
+			local nx = dragStartAbs.X + (m.X - dragStartMouse.X)
+			local ny = dragStartAbs.Y + (m.Y - dragStartMouse.Y)
+			if minimized then
+				-- Collapsed window: horizontal movement only.
+				local vp = viewport()
+				nx = clamp(nx, -size.X + 100, vp.X - 100)
+				ny = dragStartAbs.Y
+			end
 			root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
 		end
 	end))
@@ -3006,7 +3023,6 @@ function Library:CreateWindow(options)
 		end
 	end))
 
-	local minimized = false
 	local minSizeTween, minPosTween
 
 	function window:Minimize(state)
