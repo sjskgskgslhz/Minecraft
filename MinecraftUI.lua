@@ -3084,10 +3084,12 @@ function Library:CreateWindow(options)
 		local nx = dragStartPosition.X + dx
 		local ny = dragStartPosition.Y + dy
 		if minimized then
-			-- A minimized bar is draggable in both axes, but always remains
-			-- fully visible. Locking Y made diagonal finger movement feel broken.
-			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
+			-- Keep the minimized bar on its original row: horizontal dragging only.
+			-- Clamp X so the whole bar stays visible, and preserve its starting Y.
+			nx = clamp(nx, 0, math.max(0, vp.X - size.X))
+			ny = dragStartPosition.Y
 		else
+			-- The full window remains freely draggable on both axes.
 			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
 		end
 		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
