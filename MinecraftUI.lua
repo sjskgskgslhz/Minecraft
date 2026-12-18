@@ -3037,8 +3037,8 @@ function Library:CreateWindow(options)
 
 	local dragging = false
 	local dragKind = nil
-	local dragStartMouse = Vector2.new(0, 0)
-	local dragStartAbs = Vector2.new(0, 0)
+	local dragTouchId = nil
+	local lastPointer = nil
 	local buttonPressed = false
 
 	local function markButtonPressed(input)
@@ -3049,8 +3049,25 @@ function Library:CreateWindow(options)
 	closeBtn.InputBegan:Connect(markButtonPressed)
 	minBtn.InputBegan:Connect(markButtonPressed)
 
+	local function stopDragging(input)
+		if not dragging then return end
+		if input then
+			if dragKind == "touch" then
+				if input.UserInputType ~= Enum.UserInputType.Touch then return end
+				-- A second finger must not cancel or redirect the active drag.
+				if dragTouchId ~= nil and input.TouchId ~= dragTouchId then return end
+			elseif dragKind == "mouse" then
+				if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+			end
+		end
+		dragging = false
+		dragKind = nil
+		dragTouchId = nil
+		lastPointer = nil
+	end
+
 	titlebar.InputBegan:Connect(function(input)
-		if not isClickInput(input) then return end
+		if not isClickInput(input) or dragging then return end
 		local m = pointerPos(input)
 		if not m then return end
 		if buttonPressed or pointInGui(m, closeBtn) or pointInGui(m, minBtn) then return end
@@ -3060,18 +3077,49 @@ function Library:CreateWindow(options)
 		cancel(minPosTween)
 
 		dragging = true
-		moved = true
 		dragKind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
-		dragStartMouse = Vector2.new(m.X, m.Y)
-		dragStartAbs = root.AbsolutePosition
+		dragTouchId = dragKind == "touch" and input.TouchId or nil
+		lastPointer = Vector2.new(m.X, m.Y)
 	end)
 
 	titlebar.InputEnded:Connect(function(input)
-		if isClickInput(input) then
-			dragging = false
-			dragKind = nil
-		end
+		stopDragging(input)
 	end)
+
+	-- Apply an incremental pointer delta to the current window position.
+	-- Positions are kept in root.Position offsets (GUI space), never mixed with
+	-- AbsolutePosition, so GUI insets cannot push the window away.
+	local function moveBy(dx, dy)
+		if not dragging or not dx or not dy then return end
+		if dx ~= dx or dy ~= dy then return end
+		if dx == 0 and dy == 0 then return end
+
+		local vp = viewport()
+		-- Reject absurd deltas from broken input events.
+		if math.abs(dx) > 100000 or math.abs(dy) > 100000 then return end
+
+		local size = root.AbsoluteSize
+		if size.X <= 0 or size.Y <= 0 then return end
+		local mrg = screenMargin(vp)
+
+		-- Window centre in Position offsets; convert to top-left for clamping.
+		local curX = root.Position.X.Offset
+		local curY = root.Position.Y.Offset
+		local nx = curX - size.X / 2 + dx
+		local ny = curY - size.Y / 2 + dy
+
+		if minimized then
+			-- Collapsed window: horizontal movement only, same row.
+			local maxX = math.max(mrg, vp.X - size.X - mrg)
+			nx = clamp(nx, mrg, maxX)
+			ny = curY - size.Y / 2
+		else
+			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
+		end
+
+		moved = true
+		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
+	end
 
 	window:_track(UserInputService.InputChanged:Connect(function(input)
 		if not dragging or not dragKind then return end
@@ -3080,36 +3128,40 @@ function Library:CreateWindow(options)
 			-- Ignore mouse movement while a touch drag is active, otherwise
 			-- mobile clients mix coordinate spaces and the window jumps away.
 			if t ~= Enum.UserInputType.Touch then return end
+			if dragTouchId ~= nil and input.TouchId ~= dragTouchId then return end
 		elseif dragKind == "mouse" then
 			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.MouseButton1 then return end
 		else
 			return
 		end
 
+		local dx, dy
 		local m = pointerPos(input)
-		if not m then return end
+		local delta = input.Delta
+		local hasDelta = delta and type(delta.X) == "number" and type(delta.Y) == "number"
 
-		local size = root.AbsoluteSize
-		local vp = viewport()
-		local nx = dragStartAbs.X + (m.X - dragStartMouse.X)
-		local ny = dragStartAbs.Y + (m.Y - dragStartMouse.Y)
-		if minimized then
-			-- Collapsed window: horizontal movement only, top stays put.
-			local mrg = screenMargin(vp)
-			local maxX = math.max(mrg, vp.X - size.X - mrg)
-			nx = clamp(nx, mrg, maxX)
-			ny = dragStartAbs.Y
-		else
-			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
+		if dragKind == "touch" and hasDelta then
+			-- Touch Delta is already a relative delta and not tied to any
+			-- coordinate space, so use it directly when the client provides it.
+			dx = delta.X
+			dy = delta.Y
+			if m then
+				lastPointer = Vector2.new(m.X, m.Y)
+			elseif lastPointer then
+				lastPointer = Vector2.new(lastPointer.X + delta.X, lastPointer.Y + delta.Y)
+			end
+		elseif m and lastPointer then
+			dx = m.X - lastPointer.X
+			dy = m.Y - lastPointer.Y
+			lastPointer = Vector2.new(m.X, m.Y)
 		end
-		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
+		moveBy(dx, dy)
 	end))
 
 	window:_track(UserInputService.InputEnded:Connect(function(input)
 		if isClickInput(input) then
 			buttonPressed = false
-			dragging = false
-			dragKind = nil
+			stopDragging(input)
 		end
 	end))
 
