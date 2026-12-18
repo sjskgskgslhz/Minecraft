@@ -3035,7 +3035,7 @@ function Library:CreateWindow(options)
 
 	local dragging = false
 	local dragKind = nil
-	local dragInput = nil
+	local dragTouchId = nil
 	local dragStartPointer = Vector2.new(0, 0)
 	local dragStartPosition = Vector2.new(0, 0)
 	local dragThreshold = 4
@@ -3043,78 +3043,75 @@ function Library:CreateWindow(options)
 	local function stopDragging(input)
 		if not dragging then return end
 		if dragKind == "touch" then
-			-- Ignore the end of unrelated fingers. A second touch must not
-			-- cancel or redirect the pointer that owns this drag.
-			if input and input ~= dragInput then return end
+			if input and input.UserInputType == Enum.UserInputType.Touch
+				and input.TouchId ~= dragTouchId then return end
 		elseif dragKind == "mouse" then
 			if input and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 		end
 		dragging = false
 		dragKind = nil
-		dragInput = nil
+		dragTouchId = nil
 	end
 
-	titlebar.InputBegan:Connect(function(input)
+	local function beginDrag(input)
 		if not isClickInput(input) or dragging then return end
 		local pointer = pointerPos(input)
 		if not pointer then return end
-
-		-- The title bar also contains the minimize and close buttons. Never
-		-- turn a button tap into a window drag (especially on touch screens).
 		if pointInGui(pointer, closeBtn) or pointInGui(pointer, minBtn) then return end
 
+		-- Stop the minimize/restore animation before allowing the user to move
+		-- the compact bar. Otherwise the old tween can overwrite drag updates.
+		cancel(minSizeTween)
+		cancel(minPosTween)
 		dragging = true
 		dragKind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
-		dragInput = dragKind == "touch" and input or nil
+		dragTouchId = dragKind == "touch" and input.TouchId or nil
 		dragStartPointer = Vector2.new(pointer.X, pointer.Y)
 		dragStartPosition = root.AbsolutePosition
-	end)
+	end
 
-	window:_track(UserInputService.InputChanged:Connect(function(input)
-		if not dragging or not dragKind then return end
-
-		local currentPointer
-		if dragKind == "touch" then
-			-- Only the exact finger that began the drag may move the window.
-			-- Other touches (or gestures elsewhere on the screen) are ignored.
-			if input.UserInputType ~= Enum.UserInputType.Touch or input ~= dragInput then return end
-			currentPointer = pointerPos(input)
-		elseif dragKind == "mouse" then
-			if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-			currentPointer = UserInputService:GetMouseLocation()
-		else
-			return
-		end
-
-		if not currentPointer then return end
+	local function moveDrag(currentPointer)
+		if not dragging or not currentPointer then return end
 		local dx = currentPointer.X - dragStartPointer.X
 		local dy = currentPointer.Y - dragStartPointer.Y
 		if math.abs(dx) < dragThreshold and math.abs(dy) < dragThreshold then return end
 
-		-- Mark the window as user-positioned only after a real drag. A normal
-		-- tap must not change its placement or cause a later viewport jump.
 		moved = true
-
 		local size = root.AbsoluteSize
 		local vp = viewport()
 		local nx = dragStartPosition.X + dx
 		local ny = dragStartPosition.Y + dy
 		if minimized then
-			-- Keep a collapsed window on-screen and on the same vertical line.
-			local mrg = screenMargin(vp)
-			local maxX = math.max(mrg, vp.X - size.X - mrg)
-			nx = clamp(nx, mrg, maxX)
-			ny = dragStartPosition.Y
+			-- A minimized bar is draggable in both axes, but always remains
+			-- fully visible. Locking Y made diagonal finger movement feel broken.
+			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
 		else
 			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
 		end
 		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
+	end
+
+	titlebar.InputBegan:Connect(beginDrag)
+
+	-- TouchMoved is the reliable mobile drag stream. Do not depend on
+	-- InputChanged returning the identical InputObject created by InputBegan:
+	-- some touch pipelines provide a refreshed object for each movement.
+	window:_track(UserInputService.TouchMoved:Connect(function(input)
+		if not dragging or dragKind ~= "touch" then return end
+		if input.TouchId ~= dragTouchId then return end
+		moveDrag(Vector2.new(input.Position.X, input.Position.Y))
+	end))
+
+	window:_track(UserInputService.InputChanged:Connect(function(input)
+		if not dragging or dragKind ~= "mouse" then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+		moveDrag(UserInputService:GetMouseLocation())
 	end))
 
 	window:_track(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.Touch and dragKind == "touch" then
+		if dragKind == "touch" and input.UserInputType == Enum.UserInputType.Touch then
 			stopDragging(input)
-		elseif input.UserInputType == Enum.UserInputType.MouseButton1 and dragKind == "mouse" then
+		elseif dragKind == "mouse" and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			stopDragging(input)
 		end
 	end))
