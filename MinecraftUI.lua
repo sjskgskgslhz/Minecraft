@@ -3104,36 +3104,30 @@ function Library:CreateWindow(options)
 		root.Position = UDim2.fromOffset(nx, ny)
 	end
 
-	-- Bind every non-button surface in the title bar. On touch devices the
-	-- input may begin over the title/icon labels rather than the TextButton
-	-- itself; listening only to titlebar.InputBegan can miss those touches.
-	local function bindDragSurface(object)
-		if not object:IsA("GuiObject") then return end
-		if object == closeBtn or object:IsDescendantOf(closeBtn)
-			or object == minBtn or object:IsDescendantOf(minBtn) then
-			return
-		end
-		object.InputBegan:Connect(beginDrag)
-	end
-
-	bindDragSurface(titlebar)
-	for _, object in ipairs(titlebar:GetDescendants()) do
-		bindDragSurface(object)
-	end
-
-	-- TouchMoved is the reliable mobile drag stream. Do not depend on
-	-- InputChanged returning the identical InputObject created by InputBegan:
-	-- some touch pipelines provide a refreshed object for each movement.
-	window:_track(UserInputService.TouchMoved:Connect(function(input)
-		if not dragging or dragKind ~= "touch" then return end
-		if input.TouchId ~= dragTouchId then return end
-		moveDrag(Vector2.new(input.Position.X, input.Position.Y))
+	-- Capture the press globally and test the pointer against the title bar.
+	-- This avoids depending on GuiObject.InputBegan, which can be swallowed
+	-- by nested labels/images or executor touch-input implementations.
+	titlebar.Active = true
+	window:_track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if dragging or not isClickInput(input) then return end
+		local pointer = pointerPos(input)
+		if not pointer or not pointInGui(pointer, titlebar) then return end
+		if pointInGui(pointer, closeBtn) or pointInGui(pointer, minBtn) then return end
+		beginDrag(input)
 	end))
 
+	-- Use the global InputChanged stream for both touch and mouse. Some
+	-- mobile clients do not consistently emit TouchMoved for executor GUIs.
 	window:_track(UserInputService.InputChanged:Connect(function(input)
-		if not dragging or dragKind ~= "mouse" then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-		moveDrag(UserInputService:GetMouseLocation())
+		if not dragging then return end
+		if dragKind == "touch" then
+			if input.UserInputType ~= Enum.UserInputType.Touch then return end
+			if input.TouchId ~= dragTouchId then return end
+			moveDrag(Vector2.new(input.Position.X, input.Position.Y))
+		elseif dragKind == "mouse" then
+			if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+			moveDrag(UserInputService:GetMouseLocation())
+		end
 	end))
 
 	window:_track(UserInputService.InputEnded:Connect(function(input)
