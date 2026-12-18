@@ -3033,6 +3033,8 @@ function Library:CreateWindow(options)
 		end))
 	end
 
+	local minSizeTween, minPosTween
+
 	local dragging = false
 	local dragKind = nil
 	local dragTouchId = nil
@@ -3115,8 +3117,6 @@ function Library:CreateWindow(options)
 			stopDragging(input)
 		end
 	end))
-
-	local minSizeTween, minPosTween
 
 	function window:Minimize(state)
 		if state == nil then
