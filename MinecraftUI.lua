@@ -3069,7 +3069,10 @@ function Library:CreateWindow(options)
 		dragKind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse"
 		dragTouchId = dragKind == "touch" and input.TouchId or nil
 		dragStartPointer = Vector2.new(pointer.X, pointer.Y)
-		dragStartPosition = root.AbsolutePosition
+		-- Store the actual anchor position (the window center), not the
+		-- top-left AbsolutePosition. Mixing those coordinate forms caused
+		-- jumps when the UIScale or minimized size differed from 1:1.
+		dragStartPosition = Vector2.new(root.Position.X.Offset, root.Position.Y.Offset)
 	end
 
 	local function moveDrag(currentPointer)
@@ -3081,21 +3084,42 @@ function Library:CreateWindow(options)
 		moved = true
 		local size = root.AbsoluteSize
 		local vp = viewport()
+		local margin = screenMargin(vp)
+		local halfW = size.X * root.AnchorPoint.X
+		local halfH = size.Y * root.AnchorPoint.Y
 		local nx = dragStartPosition.X + dx
 		local ny = dragStartPosition.Y + dy
+
 		if minimized then
-			-- Keep the minimized bar on its original row: horizontal dragging only.
-			-- Clamp X so the whole bar stays visible, and preserve its starting Y.
-			nx = clamp(nx, 0, math.max(0, vp.X - size.X))
+			-- The minimized bar is constrained to its current row.
+			nx = clamp(nx, margin + halfW, math.max(margin + halfW, vp.X - margin - (size.X - halfW)))
 			ny = dragStartPosition.Y
 		else
-			-- The full window remains freely draggable on both axes.
-			nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
+			-- The full window can move freely on both axes, within the viewport.
+			nx = clamp(nx, margin + halfW, math.max(margin + halfW, vp.X - margin - (size.X - halfW)))
+			ny = clamp(ny, margin + halfH, math.max(margin + halfH, vp.Y - margin - (size.Y - halfH)))
 		end
-		root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
+
+		-- root.Position is the anchor point, so write the center directly.
+		root.Position = UDim2.fromOffset(nx, ny)
 	end
 
-	titlebar.InputBegan:Connect(beginDrag)
+	-- Bind every non-button surface in the title bar. On touch devices the
+	-- input may begin over the title/icon labels rather than the TextButton
+	-- itself; listening only to titlebar.InputBegan can miss those touches.
+	local function bindDragSurface(object)
+		if not object:IsA("GuiObject") then return end
+		if object == closeBtn or object:IsDescendantOf(closeBtn)
+			or object == minBtn or object:IsDescendantOf(minBtn) then
+			return
+		end
+		object.InputBegan:Connect(beginDrag)
+	end
+
+	bindDragSurface(titlebar)
+	for _, object in ipairs(titlebar:GetDescendants()) do
+		bindDragSurface(object)
+	end
 
 	-- TouchMoved is the reliable mobile drag stream. Do not depend on
 	-- InputChanged returning the identical InputObject created by InputBegan:
