@@ -2255,6 +2255,46 @@ function Library:CreateWindow(options)
 	window._root = root
 
 	--==========================================================================
+	-- Responsive screen metrics
+	--==========================================================================
+
+	local function viewport()
+		local ok, vs = pcall(function()
+			local cam = workspace.CurrentCamera
+			return cam and cam.ViewportSize
+		end)
+		if ok and vs and vs.X > 0 and vs.Y > 0 then
+			return vs
+		end
+		local gs = gui.AbsoluteSize
+		if gs and gs.X > 0 and gs.Y > 0 then
+			return gs
+		end
+		return Vector2.new(800, 600)
+	end
+
+	local function screenMargin(vp)
+		return math.min(12, vp.X * 0.03, vp.Y * 0.03)
+	end
+
+	-- Scale the whole design down just enough to fit the current viewport.
+	local function fitScale(vp)
+		local m = screenMargin(vp)
+		local aw = math.max(1, vp.X - m * 2)
+		local ah = math.max(1, vp.Y - m * 2)
+		local s = math.min(1, aw / W, ah / H)
+		if s <= 0 then s = 0.01 end
+		return s
+	end
+
+	local function clampInside(x, y, absW, absH, vp)
+		local m = screenMargin(vp)
+		local maxX = math.max(m, vp.X - absW - m)
+		local maxY = math.max(m, vp.Y - absH - m)
+		return clamp(x, m, maxX), clamp(y, m, maxY)
+	end
+
+	--==========================================================================
 	-- Title bar
 	--==========================================================================
 
@@ -2676,6 +2716,17 @@ function Library:CreateWindow(options)
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		HorizontalAlignment = Enum.HorizontalAlignment.Right,
 	}, notifContainer)
+	local notifScale = new("UIScale", { Scale = 1 }, notifContainer)
+
+	-- Up to 4 notifications (4*74 + 3*8 = 320 px high, 316 px wide).
+	local function updateNotifScale(vp)
+		local aw = vp.X - 28
+		local ah = vp.Y - 28
+		local s = math.min(1, aw / 316, ah / 320)
+		if s <= 0 then s = 0.01 end
+		notifScale.Scale = s
+	end
+	updateNotifScale(viewport())
 
 	local notifOrder = 0
 	local activeNotifs = {}
@@ -2720,6 +2771,7 @@ function Library:CreateWindow(options)
 			or iconName == "check" or iconName == "sliders" or iconName == "search" or iconName == "plus"
 		local duration = tonumber(opts.Duration) or 4
 		local sticky = duration <= 0
+		updateNotifScale(viewport())
 
 		notifOrder = notifOrder + 1
 		local slot = new("Frame", {
@@ -2855,17 +2907,6 @@ function Library:CreateWindow(options)
 	-- Minimize / restore / drag
 	--==========================================================================
 
-	local function viewport()
-		local cam = workspace.CurrentCamera
-		if cam then
-			local vs = cam.ViewportSize
-			if vs and vs.X > 0 and vs.Y > 0 then
-				return vs
-			end
-		end
-		return Vector2.new(800, 600)
-	end
-
 	--==========================================================================
 	-- Tooltips (floating, follow the mouse, clamped to the viewport)
 	--==========================================================================
@@ -2900,6 +2941,10 @@ function Library:CreateWindow(options)
 	local function placeTooltip()
 		local m = UserInputService:GetMouseLocation()
 		local vp = viewport()
+		local maxW = math.max(20, vp.X - 12)
+		if tooltipFrame.Size.X.Offset > maxW then
+			tooltipFrame.Size = UDim2.fromOffset(maxW, 26)
+		end
 		local w = tooltipFrame.Size.X.Offset
 		local x = clamp(m.X + 14, 6, math.max(6, vp.X - w - 6))
 		local y = clamp(m.Y - 10, 30, vp.Y - 6)
@@ -2918,10 +2963,12 @@ function Library:CreateWindow(options)
 			if not window._visible or not gui.Enabled then return end
 			local txt = type(text) == "function" and text() or text
 			if type(txt) ~= "string" or txt == "" then return end
+			local vp = viewport()
 			local tw = math.ceil(measureText(txt, 12, FontSansMedium)) + 20
+			tw = math.max(20, math.min(math.max(40, tw), vp.X - 12))
 			tooltipOwner = target
 			tooltipLabel.Text = txt
-			tooltipFrame.Size = UDim2.fromOffset(math.max(40, tw), 26)
+			tooltipFrame.Size = UDim2.fromOffset(tw, 26)
 			tooltipFrame.Visible = true
 			placeTooltip()
 		end
@@ -2953,7 +3000,7 @@ function Library:CreateWindow(options)
 
 	local function applyScale(animateIntro)
 		local vp = viewport()
-		local target = clamp(math.min(vp.X / (W + 24), vp.Y / (H + 24)), 0.42, 1)
+		local target = fitScale(vp)
 		winScale = target
 		if animateIntro then
 			uiScale.Scale = target * 0.92
@@ -2961,13 +3008,20 @@ function Library:CreateWindow(options)
 		else
 			uiScale.Scale = target
 		end
+		updateNotifScale(vp)
 		if not moved then
 			root.Position = UDim2.fromOffset(vp.X / 2, vp.Y / 2)
-		elseif minimized then
+		else
 			local sz = root.Size
 			local absW = sz.X.Offset * target
-			local tlX = clamp(root.Position.X.Offset - absW / 2, -absW + 100, vp.X - 100)
-			root.Position = UDim2.fromOffset(tlX + absW / 2, root.Position.Y.Offset)
+			local absH = sz.Y.Offset * target
+			local cx = root.Position.X.Offset
+			local cy = root.Position.Y.Offset
+			local tlX, tlY = clampInside(cx - absW / 2, cy - absH / 2, absW, absH, vp)
+			root.Position = UDim2.fromOffset(tlX + absW / 2, tlY + absH / 2)
+		end
+		if tooltipOwner and tooltipFrame.Visible then
+			placeTooltip()
 		end
 	end
 
@@ -3005,13 +3059,17 @@ function Library:CreateWindow(options)
 		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
 			local m = pointerPos(input)
 			local size = root.AbsoluteSize
+			local vp = viewport()
 			local nx = dragStartAbs.X + (m.X - dragStartMouse.X)
 			local ny = dragStartAbs.Y + (m.Y - dragStartMouse.Y)
 			if minimized then
 				-- Collapsed window: horizontal movement only.
-				local vp = viewport()
-				nx = clamp(nx, -size.X + 100, vp.X - 100)
+				local mrg = screenMargin(vp)
+				local maxX = math.max(mrg, vp.X - size.X - mrg)
+				nx = clamp(nx, mrg, maxX)
 				ny = dragStartAbs.Y
+			else
+				nx, ny = clampInside(nx, ny, size.X, size.Y, vp)
 			end
 			root.Position = UDim2.fromOffset(nx + size.X / 2, ny + size.Y / 2)
 		end
@@ -3058,8 +3116,7 @@ function Library:CreateWindow(options)
 		end
 
 		local absW, absH = targetW * winScale, targetH * winScale
-		tlX = clamp(tlX, -absW + 100, vp.X - 100)
-		tlY = clamp(tlY, 0, math.max(0, vp.Y - absH))
+		tlX, tlY = clampInside(tlX, tlY, absW, absH, vp)
 		local targetCenter = UDim2.fromOffset(tlX + absW / 2, tlY + absH / 2)
 		local info = TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 		minSizeTween = TweenService:Create(root, info, { Size = UDim2.fromOffset(targetW, targetH) })

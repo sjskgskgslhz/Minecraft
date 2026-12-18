@@ -7,9 +7,10 @@
          (for example: workspace/MinecraftUI.lua and workspace/Example.lua).
       2. Execute:  loadstring(readfile("Example.lua"))()
 
-    If MinecraftUI.lua is not in the workspace, the loader below tries the
-    GitHub raw URL. The repository is private by default, so the local file
-    is the most reliable way to run the demo.
+    If MinecraftUI.lua is not in the workspace, the loader below downloads it
+    from the public GitHub raw URL. You can also run this whole demo directly
+    from GitHub:
+      loadstring(game:HttpGet("https://raw.githubusercontent.com/sjskgskgslhz/Minecraft/main/Example.lua"))()
 ]]
 
 --==============================================================================
