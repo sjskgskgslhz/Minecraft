@@ -2407,20 +2407,28 @@ function Library:CreateWindow(options)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		AutomaticCanvasSize = Enum.AutomaticSize.None,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollingEnabled = true,
+		Active = true,
 		ScrollBarThickness = 2,
 		ScrollBarImageColor3 = Color3.fromRGB(78, 78, 78),
 		ScrollBarImageTransparency = 0.35,
 		ClipsDescendants = true,
 	}, sidebar)
-	new("UIListLayout", {
+	local tabsLayout = new("UIListLayout", {
 		Padding = UDim.new(0, 4),
 		FillDirection = Enum.FillDirection.Vertical,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		HorizontalAlignment = Enum.HorizontalAlignment.Center,
 	}, tabsScroll)
+
+	-- Keep the scrollable canvas in sync with every tab added to the sidebar.
+	local function updateTabsCanvas()
+		tabsScroll.CanvasSize = UDim2.new(0, 0, 0, tabsLayout.AbsoluteContentSize.Y + 8)
+	end
+	tabsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateTabsCanvas)
+	updateTabsCanvas()
 
 	local footer = new("Frame", {
 		Name = "Footer",
