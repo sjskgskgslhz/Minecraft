@@ -146,7 +146,7 @@ MainTab:CreateSection("OVERVIEW")
 
 MainTab:CreateParagraph({
 	Title = "Welcome to Minecraft Hub",
-	Content = "This demo shows every component of MinecraftUI: buttons, toggles, sliders, dropdowns, keybinds, textboxes, color pickers, labels, paragraphs, dividers, sections, notifications, tooltips and window controls. Hover over items with dotted descriptions to see tooltips. Switch tabs from the sidebar on the left.",
+	Content = "This demo shows every component of MinecraftUI: buttons, toggles, sliders, dropdowns, keybinds, textboxes, color pickers, labels, paragraphs, dividers, sections, notifications, tooltips, window controls and floating buttons. Hover over items with dotted descriptions to see tooltips. Switch tabs from the sidebar on the left; when there are more tabs than fit, the sidebar scrolls.",
 })
 
 MainTab:CreateSection("QUICK ACTIONS")
@@ -826,7 +826,64 @@ ui.settingsStatus = SettingsTab:CreateParagraph({
 })
 
 --==============================================================================
--- 8. Welcome notification
+-- 8. Floating buttons - screen-space quick actions
+--==============================================================================
+
+-- Floating buttons live on the ScreenGui above the window. They can show
+-- pixel-font Text (Minecrafter title font), a library Icon, or both; each one
+-- has its own position, size, style, drag behavior and callbacks.
+
+ui.floatingPlay = Window:CreateFloatingButton({
+	Id = "QuickPlay",
+	Text = "PLAY", -- rendered with the pixel title font
+	Position = UDim2.new(1, -24, 0, 24), -- top-right corner
+	AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(132, 52),
+	Style = "primary", -- green accent; "default" and "danger" also exist
+	Draggable = true, -- hold and drag to reposition
+	Tooltip = "Floating PLAY button - drag to move, click to open Main.",
+	Callback = function(button)
+		Window:SelectTab(MainTab)
+		ui.mainStatus:SetContent("Floating PLAY button was clicked.")
+		toast("Floating PLAY", "Pixel-font text button fired its callback.", "success", "emerald")
+	end,
+})
+
+ui.floatingSettings = Window:CreateFloatingButton({
+	Id = "QuickSettings",
+	Icon = "compass", -- library icon, no Text => icon-only button
+	Position = UDim2.fromOffset(24, 24), -- top-left corner
+	Size = 56, -- square
+	Style = "default",
+	Draggable = false, -- stays pinned where it was created
+	Tooltip = "Floating compass button (fixed). Click to open Settings; right-click for info.",
+	Callback = function(button)
+		Window:SelectTab(SettingsTab)
+		ui.settingsStatus:SetContent("Floating compass button opened Settings.")
+		toast("Floating Icon", "Library icon button fired its callback.", "info", "compass")
+	end,
+	OnRightClick = function(button)
+		toast("Floating Icon", "Right-click callback works on floating buttons too.", "info", "compass")
+	end,
+})
+
+ui.floatingInfo = Window:CreateFloatingButton({
+	Id = "QuickInfo",
+	Text = "INFO",
+	Icon = "book_normal", -- icon + text together
+	Position = UDim2.new(0, 24, 1, -24), -- bottom-left corner
+	AnchorPoint = Vector2.new(0, 1),
+	Style = "default",
+	Draggable = true,
+	Tooltip = "Floating INFO button - icon + pixel text, draggable.",
+	Callback = function(button)
+		ui.settingsStatus:SetContent("Floating INFO button was clicked.")
+		toast("Floating INFO", "Floating buttons support Text, Icon or both, with optional dragging.", "info", "book_normal")
+	end,
+})
+
+--==============================================================================
+-- 9. Welcome notification
 --==============================================================================
 
 task.defer(function()

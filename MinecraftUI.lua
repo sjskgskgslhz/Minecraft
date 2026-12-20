@@ -3,10 +3,13 @@
     A Minecraft-styled UI library for Roblox executors.
 
     Features:
-      * Sidebar tabs with isometric Minecraft block icons
+      * Sidebar tabs with isometric Minecraft block icons (unlimited tabs,
+        scrolls automatically when the list is taller than the sidebar)
       * Pixel typography rendered from an embedded Minecrafter bitmap font
       * Buttons, Toggles, Sliders, Dropdowns (single / multi), Keybinds,
         Textboxes, ColorPickers (HSV), Paragraphs, Labels, Dividers, Sections
+      * Floating buttons on the screen: pixel-font text or library icon,
+        configurable position / size / style, optional dragging and callbacks
       * Animated window: drag, minimize / restore, close, toggle key
       * Stacked notifications with progress + slide animations
       * All assets are embedded (base64) and written to workspace on load,
@@ -3002,6 +3005,695 @@ function Library:CreateWindow(options)
 		return window._minimized and "Restore" or "Minimize"
 	end)
 
+	--==========================================================================
+	-- Floating buttons
+	--==========================================================================
+
+	-- Screen-space action buttons (text in the pixel title font, a library
+	-- icon, or both). Each button owns its styling, optional dragging, and
+	-- callbacks, and stays clamped inside the viewport when the screen resizes.
+	local floatingButtons = {}
+	local floatingCount = 0
+
+	function window:CreateFloatingButton(opts)
+		if type(opts) == "string" then
+			opts = { Text = opts }
+		end
+		opts = opts or {}
+
+		local function toUDim2(value)
+			if value == nil then return nil end
+			if type(value) == "number" then
+				return UDim2.fromOffset(value, value)
+			end
+			local okXY, x, y = pcall(function()
+				return value.X, value.Y
+			end)
+			if okXY then
+				if type(x) == "number" and type(y) == "number" then
+					return UDim2.fromOffset(x, y)
+				end
+				if (type(x) == "table" or type(x) == "userdata")
+					and (type(y) == "table" or type(y) == "userdata") then
+					local okDim, xs, xo, ys, yo = pcall(function()
+						return x.Scale, x.Offset, y.Scale, y.Offset
+					end)
+					if okDim and type(xs) == "number" and type(xo) == "number"
+						and type(ys) == "number" and type(yo) == "number" then
+						return value
+					end
+				end
+			end
+			if type(value) == "table" then
+				if type(value[1]) == "number" and type(value[2]) == "number" then
+					return UDim2.fromOffset(value[1], value[2])
+				end
+				if type(value.x) == "number" and type(value.y) == "number" then
+					return UDim2.fromOffset(value.x, value.y)
+				end
+			end
+			return nil
+		end
+
+		local function toVector2(value)
+			if value == nil then return nil end
+			local okXY, x, y = pcall(function()
+				return value.X, value.Y
+			end)
+			if okXY and type(x) == "number" and type(y) == "number" then
+				return Vector2.new(x, y)
+			end
+			if type(value) == "table" then
+				if type(value[1]) == "number" and type(value[2]) == "number" then
+					return Vector2.new(value[1], value[2])
+				end
+				if type(value.x) == "number" and type(value.y) == "number" then
+					return Vector2.new(value.x, value.y)
+				end
+			end
+			return nil
+		end
+
+		floatingCount = floatingCount + 1
+
+		local text = opts.Text
+		if text == nil then text = opts.Name end
+		if text ~= nil and text ~= false then text = tostring(text) else text = nil end
+		local icon = opts.Icon
+		if icon ~= nil and icon ~= false and icon ~= "" then icon = tostring(icon) else icon = nil end
+		if (not text or text == "") and not icon then
+			text = "BUTTON"
+		end
+
+		local position = toUDim2(opts.Position) or UDim2.fromOffset(24, 96)
+		local anchorPoint = toVector2(opts.AnchorPoint) or Vector2.new(0, 0)
+
+		local fixedW, fixedH = nil, nil
+		if opts.Size ~= nil and opts.Size ~= "auto" then
+			local sizeValue = toUDim2(opts.Size)
+			if sizeValue then
+				fixedW, fixedH = sizeValue.X, sizeValue.Y
+			end
+		end
+		if opts.Width ~= nil then
+			local w = tonumber(opts.Width)
+			if w then fixedW = UDim.new(0, math.max(1, w)) end
+		end
+		if opts.Height ~= nil then
+			local h = tonumber(opts.Height)
+			if h then fixedH = UDim.new(0, math.max(1, h)) end
+		end
+
+		local padX = math.max(0, tonumber(opts.PaddingX or opts.Padding) or 12)
+		local padY = math.max(0, tonumber(opts.PaddingY or opts.Padding) or 12)
+		local gap = math.max(0, tonumber(opts.Gap or opts.Spacing) or 8)
+		local textScaleOpt = tonumber(opts.TextScale or opts.FontScale)
+		if textScaleOpt and textScaleOpt <= 0 then textScaleOpt = nil end
+		local iconScaleOpt = tonumber(opts.IconScale)
+		if iconScaleOpt and iconScaleOpt <= 0 then iconScaleOpt = nil end
+
+		local marginOpt = tonumber(opts.EdgeMargin or opts.Margin)
+		local baseTransparency = clamp(tonumber(opts.BackgroundTransparency or opts.Transparency) or 0, 0, 1)
+		local enabled = not (opts.Disabled == true or opts.Enabled == false)
+		local visible = opts.Visible ~= false
+		local draggable = true
+		if opts.Draggable ~= nil then
+			draggable = opts.Draggable and true or false
+		elseif opts.Movable ~= nil then
+			draggable = opts.Movable and true or false
+		end
+
+		-- Style palette: "default" (dark card), "primary" (green accent) or
+		-- "danger" (red). Custom colors override the chosen preset.
+		local styleName = string.lower(tostring(opts.Style or opts.Variant or "default"))
+		local baseColor, hoverColor, pressColor
+		if styleName == "primary" or styleName == "accent" or styleName == "success" then
+			baseColor = Theme.Accent
+			hoverColor = Theme.AccentHover
+			pressColor = Theme.AccentPress
+		elseif styleName == "danger" or styleName == "error" then
+			baseColor = Theme.Danger
+			hoverColor = Theme.Danger:Lerp(Color3.new(1, 1, 1), 0.14)
+			pressColor = Theme.Danger:Lerp(Color3.new(0, 0, 0), 0.24)
+		else
+			baseColor = Theme.Row
+			hoverColor = Theme.RowHover
+			pressColor = Theme.RowPress
+		end
+		local customBg = opts.BackgroundColor or opts.Color
+		if customBg then
+			baseColor = customBg
+			hoverColor = customBg:Lerp(Color3.new(1, 1, 1), 0.12)
+			pressColor = customBg:Lerp(Color3.new(0, 0, 0), 0.18)
+		end
+		hoverColor = opts.HoverColor or opts.HoverBackgroundColor or hoverColor
+		pressColor = opts.PressColor or opts.PressedColor or pressColor
+		local textColor = opts.TextColor or Theme.Text
+		local iconColor = opts.IconColor
+		local borderColor = opts.BorderColor or opts.StrokeColor or Theme.Border
+		local radius = math.max(0, tonumber(opts.CornerRadius or opts.Radius) or 6)
+
+		local callback = opts.Callback or opts.OnClick or opts.OnPressed
+		local rightClickCallback = opts.OnRightClick or opts.OnSecondaryClick or opts.RightClick
+		local dragStartCb = opts.OnDragStart
+		local movedCb = opts.OnMoved or opts.OnMove
+		local dragEndCb = opts.OnDragEnd
+		local tooltipText = opts.Tooltip or opts.Tip
+
+		local instanceName = opts.Id or opts.InstanceName
+		if instanceName == nil or tostring(instanceName) == "" then
+			instanceName = "FloatingButton_" .. tostring(floatingCount)
+		end
+
+		local frame = new("TextButton", {
+			Name = tostring(instanceName),
+			AutoButtonColor = false,
+			Selectable = false,
+			Text = "",
+			AnchorPoint = anchorPoint,
+			Position = position,
+			Size = UDim2.fromOffset(48, 48),
+			BackgroundColor3 = baseColor,
+			BackgroundTransparency = baseTransparency,
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			Visible = visible,
+			ZIndex = 60,
+		}, gui)
+		corner(frame, radius)
+		local strokeObj = stroke(frame, borderColor, 1)
+
+		local flash = new("Frame", {
+			Name = "Flash",
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 4,
+		}, frame)
+		corner(flash, radius)
+
+		local textObj = nil
+		local iconObj = nil
+		local iconBaseTransparency = IconAtlas and 0 or 1
+		local hovered = false
+		local pressed = false
+		local dragState = nil
+		local suppressClick = false
+		local destroyed = false
+		local conns = {}
+		local bgTween, flashTween = nil, nil
+
+		local obj = { Frame = frame }
+
+		local function edgeMargin(vp)
+			if marginOpt ~= nil then
+				return math.max(0, marginOpt)
+			end
+			return screenMargin(vp)
+		end
+
+		local function currentTextColor()
+			return enabled and textColor or Theme.TextDim
+		end
+
+		local function boxPosition()
+			local vp = viewport()
+			local sz = frame.Size
+			local w = sz.X.Scale * vp.X + sz.X.Offset
+			local h = sz.Y.Scale * vp.Y + sz.Y.Offset
+			local pos = frame.Position
+			local ap = frame.AnchorPoint
+			local x = pos.X.Scale * vp.X + pos.X.Offset - ap.X * w
+			local y = pos.Y.Scale * vp.Y + pos.Y.Offset - ap.Y * h
+			return x, y, w, h, vp
+		end
+
+		local function applyLook(animate, time)
+			if destroyed then return end
+			local color = baseColor
+			if enabled then
+				if pressed then
+					color = pressColor
+				elseif hovered then
+					color = hoverColor
+				end
+			end
+			local transparency = baseTransparency
+			if not enabled then
+				transparency = clamp(baseTransparency + 0.48, 0, 1)
+			end
+			cancel(bgTween)
+			if animate then
+				bgTween = tween(frame, time or 0.12, {
+					BackgroundColor3 = color,
+					BackgroundTransparency = transparency,
+				})
+			else
+				frame.BackgroundColor3 = color
+				frame.BackgroundTransparency = transparency
+			end
+			strokeObj.Transparency = enabled and 0 or 0.55
+		end
+
+		local function flashClick()
+			cancel(flashTween)
+			flash.BackgroundTransparency = 0.82
+			flashTween = tween(flash, 0.32, { BackgroundTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		end
+
+		local function layout()
+			if destroyed then return end
+			local vp = viewport()
+			local hasText = type(text) == "string" and #text > 0
+			local hasIcon = type(icon) == "string" and #icon > 0
+
+			local baseW, baseH = 0, 0
+			if hasText then
+				if not textObj then
+					textObj = newPixelText(frame, "", currentTextColor(), 1)
+					textObj.frame.Name = "Label"
+					textObj.frame.AnchorPoint = Vector2.new(0, 0.5)
+					textObj.frame.ZIndex = 2
+				end
+				textObj.frame.Visible = true
+				textObj:Set(text, currentTextColor(), 1)
+				baseW = math.max(1, textObj:GetWidth())
+				baseH = math.max(1, textObj.frame.Size.Y.Offset)
+			elseif textObj then
+				textObj.frame.Visible = false
+			end
+
+			local idef = nil
+			if hasIcon then
+				idef = ICONS[icon] or ICONS["iso_grass_block"] or { x = 0, y = 0, w = 16, h = 16 }
+			end
+
+			local ts = textScaleOpt or 2
+			local is = iconScaleOpt or (idef and (idef.w >= 24 and 1 or 2)) or 1
+			local fixedWidth = fixedW and math.max(1, fixedW.Scale * vp.X + fixedW.Offset) or nil
+			local fixedHeight = fixedH and math.max(1, fixedH.Scale * vp.Y + fixedH.Offset) or nil
+			local availW = fixedWidth and math.max(1, fixedWidth - padX * 2) or nil
+			local availH = fixedHeight and math.max(1, fixedHeight - padY * 2) or nil
+
+			if hasText and hasIcon then
+				local function contentAt(tScale, iScale)
+					local iw, ih = idef.w * iScale, idef.h * iScale
+					local tw, th = baseW * tScale, baseH * tScale
+					return iw + gap + tw, math.max(ih, th)
+				end
+				if not textScaleOpt and not iconScaleOpt then
+					local naturalW, naturalH = contentAt(ts, is)
+					local fit = math.huge
+					if availW then fit = math.min(fit, availW / naturalW) end
+					if availH then fit = math.min(fit, availH / naturalH) end
+					if fit < math.huge then
+						fit = clamp(fit, 0.25, 4)
+						ts = clamp(ts * fit, 0.5, 4)
+						is = clamp(is * fit, 0.25, 4)
+					end
+				elseif textScaleOpt and not iconScaleOpt then
+					local maxH = availH and (availH / idef.h) or math.huge
+					local maxW = availW and ((availW - baseW * ts - gap) / idef.w) or math.huge
+					local fit = math.min(maxH, maxW)
+					if fit < math.huge then
+						is = clamp(fit, 0.25, 4)
+					end
+				elseif iconScaleOpt and not textScaleOpt then
+					local maxH = availH and (availH / baseH) or math.huge
+					local maxW = availW and ((availW - idef.w * is - gap) / baseW) or math.huge
+					local fit = math.min(maxH, maxW)
+					if fit < math.huge then
+						ts = clamp(fit, 0.5, 4)
+					end
+				end
+			elseif hasText then
+				if not textScaleOpt then
+					local fit = math.huge
+					if availW then fit = math.min(fit, availW / baseW) end
+					if availH then fit = math.min(fit, availH / baseH) end
+					if fit < math.huge then
+						ts = clamp(fit, 0.5, 4)
+					end
+				end
+			elseif hasIcon then
+				if not iconScaleOpt then
+					local fit = math.huge
+					if availW then fit = math.min(fit, availW / idef.w) end
+					if availH then fit = math.min(fit, availH / idef.h) end
+					if fit < math.huge then
+						is = clamp(fit, 0.25, 4)
+					end
+				end
+			end
+
+			local iconW, iconH = 0, 0
+			if hasIcon then
+				if not iconObj then
+					iconObj = iconImage(frame, icon, 1, iconColor)
+					iconObj.Name = "Icon"
+					iconObj.ZIndex = 2
+				end
+				iconObj.Visible = true
+				setIcon(iconObj, icon, is, iconColor)
+				iconObj.AnchorPoint = Vector2.new(0.5, 0.5)
+				iconObj.ImageTransparency = enabled and iconBaseTransparency or math.min(1, iconBaseTransparency + 0.55)
+				iconW, iconH = idef.w * is, idef.h * is
+			elseif iconObj then
+				iconObj.Visible = false
+			end
+
+			local textW, textH = 0, 0
+			if hasText then
+				textObj:Set(text, currentTextColor(), ts)
+				textObj.frame.Visible = true
+				textW = math.max(1, textObj.frame.Size.X.Offset)
+				textH = math.max(1, textObj.frame.Size.Y.Offset)
+			end
+
+			local contentW = iconW + (hasText and hasIcon and gap or 0) + textW
+			local contentH = math.max(iconH, textH)
+			local bw = fixedWidth or math.max(1, contentW + padX * 2)
+			local bh = fixedHeight or math.max(1, contentH + padY * 2)
+			local xDim = fixedW or UDim.new(0, bw)
+			local yDim = fixedH or UDim.new(0, bh)
+			frame.Size = UDim2.new(xDim.Scale, xDim.Offset, yDim.Scale, yDim.Offset)
+
+			local startX = (bw - contentW) / 2
+			local midY = bh / 2
+			if hasIcon and iconObj then
+				iconObj.Position = UDim2.fromOffset(startX + iconW / 2, midY)
+			end
+			if hasText and textObj then
+				local tx = startX + (hasIcon and (iconW + gap) or 0)
+				textObj.frame.AnchorPoint = Vector2.new(0, 0.5)
+				textObj.frame.Position = UDim2.fromOffset(tx, midY)
+			end
+		end
+
+		local function clampToViewport()
+			if destroyed then return end
+			local x, y, w, h, vp = boxPosition()
+			local m = edgeMargin(vp)
+			local maxX = math.max(m, vp.X - w - m)
+			local maxY = math.max(m, vp.Y - h - m)
+			local nx = clamp(x, m, maxX)
+			local ny = clamp(y, m, maxY)
+			if nx ~= x or ny ~= y then
+				frame.AnchorPoint = Vector2.new(0, 0)
+				frame.Position = UDim2.fromOffset(nx, ny)
+			end
+		end
+
+		local function reflow()
+			if destroyed then return end
+			layout()
+			clampToViewport()
+		end
+		local entry = { reflow = reflow }
+		floatingButtons[#floatingButtons + 1] = entry
+
+		local function stopDragState(fireEnd)
+			local st = dragState
+			if not st then
+				pressed = false
+				return
+			end
+			dragState = nil
+			pressed = false
+			if st.started and fireEnd ~= false then
+				fire(dragEndCb, obj, frame.Position)
+			end
+		end
+
+		local function releaseInput(input)
+			local st = dragState
+			if not st then
+				if pressed then
+					pressed = false
+					if enabled then applyLook(true, 0.14) end
+				end
+				return
+			end
+			if input then
+				local t = input.UserInputType
+				if st.kind == "touch" then
+					if t ~= Enum.UserInputType.Touch then return end
+					if st.touchId ~= nil and input.TouchId ~= st.touchId then return end
+				elseif st.kind == "mouse" then
+					if t ~= Enum.UserInputType.MouseButton1 then return end
+				end
+			end
+			local wasStarted = st.started
+			dragState = nil
+			pressed = false
+			if enabled then applyLook(true, 0.14) end
+			if wasStarted then
+				fire(dragEndCb, obj, frame.Position)
+			end
+		end
+
+		local function bind(signal, fn)
+			local c = signal:Connect(fn)
+			conns[#conns + 1] = c
+			window:_track(c)
+			return c
+		end
+
+		bind(frame.MouseEnter, function()
+			hovered = true
+			if enabled then applyLook(true, 0.12) end
+		end)
+		bind(frame.MouseLeave, function()
+			hovered = false
+			if enabled then applyLook(true, 0.12) end
+		end)
+
+		bind(frame.InputBegan, function(input)
+			if not enabled or not isClickInput(input) then return end
+			suppressClick = false
+			pressed = true
+			applyLook(true, 0.05)
+			local m = pointerPos(input)
+			local x0, y0 = boxPosition()
+			dragState = {
+				kind = input.UserInputType == Enum.UserInputType.Touch and "touch" or "mouse",
+				touchId = input.UserInputType == Enum.UserInputType.Touch and input.TouchId or nil,
+				canDrag = draggable and m ~= nil,
+				started = false,
+				startX = m and m.X or 0,
+				startY = m and m.Y or 0,
+				topLeftX = x0,
+				topLeftY = y0,
+			}
+		end)
+
+		bind(frame.InputEnded, releaseInput)
+		bind(UserInputService.InputEnded, releaseInput)
+
+		bind(UserInputService.InputChanged, function(input)
+			local st = dragState
+			if not st or not st.canDrag or not enabled or not draggable then return end
+			local t = input.UserInputType
+			if st.kind == "touch" then
+				if t ~= Enum.UserInputType.Touch then return end
+				if st.touchId ~= nil and input.TouchId ~= st.touchId then return end
+			elseif st.kind == "mouse" then
+				if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.MouseButton1 then return end
+			else
+				return
+			end
+			local m = pointerPos(input)
+			if not m then return end
+			local dx = m.X - st.startX
+			local dy = m.Y - st.startY
+			if not st.started then
+				if (dx * dx + dy * dy) < 16 then return end
+				st.started = true
+				suppressClick = true
+				frame.AnchorPoint = Vector2.new(0, 0)
+				frame.Position = UDim2.fromOffset(st.topLeftX, st.topLeftY)
+				fire(dragStartCb, obj, frame.Position)
+				if destroyed or not dragState or not dragState.started then return end
+			end
+			local vp = viewport()
+			local sz = frame.Size
+			local bw = sz.X.Scale * vp.X + sz.X.Offset
+			local bh = sz.Y.Scale * vp.Y + sz.Y.Offset
+			local mrg = edgeMargin(vp)
+			local nx = clamp(st.topLeftX + dx, mrg, math.max(mrg, vp.X - bw - mrg))
+			local ny = clamp(st.topLeftY + dy, mrg, math.max(mrg, vp.Y - bh - mrg))
+			frame.Position = UDim2.fromOffset(nx, ny)
+			fire(movedCb, obj, frame.Position)
+		end)
+
+		bind(frame.Activated, function()
+			if not enabled or destroyed then return end
+			if suppressClick then
+				suppressClick = false
+				return
+			end
+			flashClick()
+			fire(callback, obj)
+		end)
+
+		bind(frame.MouseButton2Click, function()
+			if not enabled or destroyed or type(rightClickCallback) ~= "function" then return end
+			flashClick()
+			fire(rightClickCallback, obj)
+		end)
+
+		window:_attachTooltip(frame, tooltipText)
+
+		function obj:SetText(value)
+			if destroyed then return end
+			if value == nil or value == false then
+				text = nil
+			else
+				text = tostring(value)
+			end
+			reflow()
+		end
+		function obj:GetText()
+			return text or ""
+		end
+		function obj:SetIcon(name)
+			if destroyed then return end
+			if name == nil or name == false or name == "" then
+				icon = nil
+			else
+				icon = tostring(name)
+			end
+			reflow()
+		end
+		function obj:GetIcon()
+			return icon
+		end
+		function obj:SetPosition(value, y)
+			if destroyed then return end
+			if type(value) == "number" and type(y) == "number" then
+				value = UDim2.fromOffset(value, y)
+			end
+			local pos = toUDim2(value)
+			if pos then
+				frame.Position = pos
+				clampToViewport()
+			end
+		end
+		function obj:GetPosition()
+			return frame.Position
+		end
+		function obj:GetAbsolutePosition()
+			local x, y = boxPosition()
+			return Vector2.new(x, y)
+		end
+		function obj:SetSize(value, height)
+			if destroyed then return end
+			if value == nil or value == "auto" then
+				fixedW, fixedH = nil, nil
+			elseif type(value) == "number" and type(height) == "number" then
+				fixedW = UDim.new(0, math.max(1, value))
+				fixedH = UDim.new(0, math.max(1, height))
+			else
+				local sizeValue = toUDim2(value)
+				if sizeValue then
+					fixedW, fixedH = sizeValue.X, sizeValue.Y
+				end
+			end
+			reflow()
+		end
+		function obj:GetSize()
+			return frame.Size
+		end
+		function obj:SetEnabled(value)
+			if destroyed then return end
+			value = value and true or false
+			if enabled == value then return end
+			enabled = value
+			if not enabled then
+				stopDragState(true)
+				pressed = false
+				suppressClick = false
+			end
+			applyLook(false)
+			reflow()
+		end
+		function obj:GetEnabled()
+			return enabled
+		end
+		function obj:SetVisible(value)
+			if destroyed then return end
+			visible = value and true or false
+			frame.Visible = visible
+			if not visible then
+				hideTooltip(frame)
+				stopDragState(false)
+				pressed = false
+				if enabled then applyLook(false) end
+			end
+		end
+		function obj:GetVisible()
+			return visible
+		end
+		function obj:SetDraggable(value)
+			if destroyed then return end
+			draggable = value and true or false
+			if not draggable and dragState then
+				dragState.canDrag = false
+				if dragState.started then
+					dragState.started = false
+					fire(dragEndCb, obj, frame.Position)
+				end
+			end
+		end
+		obj.SetMovable = obj.SetDraggable
+		function obj:GetDraggable()
+			return draggable
+		end
+		obj.GetMovable = obj.GetDraggable
+		function obj:SetCallback(fn)
+			callback = fn
+		end
+		function obj:SetRightClickCallback(fn)
+			rightClickCallback = fn
+		end
+		function obj:IsDragging()
+			return dragState ~= nil and dragState.started == true
+		end
+		function obj:Flash()
+			if not destroyed then flashClick() end
+		end
+		function obj:Destroy()
+			if destroyed then return end
+			destroyed = true
+			stopDragState(false)
+			hideTooltip(frame)
+			for _, c in ipairs(conns) do
+				pcall(function()
+					c:Disconnect()
+				end)
+			end
+			conns = {}
+			pcall(function()
+				frame:Destroy()
+			end)
+			for i = #floatingButtons, 1, -1 do
+				if floatingButtons[i] == entry then
+					table.remove(floatingButtons, i)
+					break
+				end
+			end
+		end
+
+		reflow()
+		applyLook(false)
+		return obj
+	end
+
+	function window:AddFloatingButton(opts)
+		return self:CreateFloatingButton(opts)
+	end
+
 	local winScale = 1
 	local moved = false
 	local minimized = false
@@ -3017,6 +3709,12 @@ function Library:CreateWindow(options)
 			uiScale.Scale = target
 		end
 		updateNotifScale(vp)
+		for i = #floatingButtons, 1, -1 do
+			local entry = floatingButtons[i]
+			if entry and entry.reflow then
+				pcall(entry.reflow)
+			end
+		end
 		if not moved then
 			root.Position = UDim2.fromOffset(vp.X / 2, vp.Y / 2)
 		else
