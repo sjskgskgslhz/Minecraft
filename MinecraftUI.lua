@@ -993,6 +993,7 @@ local function createDropdown(tab, opts)
 		CanvasSize = UDim2.new(0, 0, 0, contentH),
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollingEnabled = contentH > clipH,
+		ElasticBehavior = Enum.ElasticBehavior.Never,
 		ScrollBarThickness = 3,
 		ScrollBarImageColor3 = Theme.Accent,
 		ScrollBarImageTransparency = 0.15,
@@ -2413,6 +2414,7 @@ function Library:CreateWindow(options)
 		AutomaticCanvasSize = Enum.AutomaticSize.None,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollingEnabled = true,
+		ElasticBehavior = Enum.ElasticBehavior.Never,
 		Active = true,
 		ScrollBarThickness = 2,
 		ScrollBarImageColor3 = Color3.fromRGB(78, 78, 78),
@@ -2427,10 +2429,17 @@ function Library:CreateWindow(options)
 	}, tabsScroll)
 
 	-- Keep the scrollable canvas in sync with every tab added to the sidebar.
+	-- AbsoluteContentSize includes the ancestor UIScale, while CanvasSize is
+	-- expressed in local (unscaled) offset units, so divide it back out.
 	local function updateTabsCanvas()
-		tabsScroll.CanvasSize = UDim2.new(0, 0, 0, tabsLayout.AbsoluteContentSize.Y + 8)
+		local scale = uiScale.Scale
+		if type(scale) ~= "number" or scale <= 0 then
+			scale = 1
+		end
+		local contentH = (tabsLayout.AbsoluteContentSize.Y or 0) / scale
+		tabsScroll.CanvasSize = UDim2.new(0, 0, 0, math.max(0, math.ceil(contentH + 8)))
 	end
-	tabsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateTabsCanvas)
+	window:_track(tabsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateTabsCanvas))
 	updateTabsCanvas()
 
 	local footer = new("Frame", {
@@ -2527,6 +2536,8 @@ function Library:CreateWindow(options)
 		headerDesc.Text = tab._desc or ""
 	end
 
+	local pageCanvasUpdates = {}
+
 	function window:CreateTab(opts)
 		if type(opts) == "string" then
 			opts = { Name = opts }
@@ -2590,16 +2601,17 @@ function Library:CreateWindow(options)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
-			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			AutomaticCanvasSize = Enum.AutomaticSize.None,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ScrollingEnabled = true,
+			ElasticBehavior = Enum.ElasticBehavior.Never,
 			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = Theme.Accent,
 			ScrollBarImageTransparency = 0.15,
 			ClipsDescendants = true,
 			Visible = false,
 		}, content)
-		new("UIListLayout", {
+		local pageLayout = new("UIListLayout", {
 			Padding = UDim.new(0, 6),
 			FillDirection = Enum.FillDirection.Vertical,
 			SortOrder = Enum.SortOrder.LayoutOrder,
@@ -2619,6 +2631,21 @@ function Library:CreateWindow(options)
 			BorderSizePixel = 0,
 			LayoutOrder = 1000000,
 		}, page)
+
+		-- Manual canvas sizing is reliable with UIListLayout + UIScale on every
+		-- client version (AutomaticCanvasSize can under-measure content when
+		-- the window is scaled, which makes the page bounce back before the end).
+		local function updatePageCanvas()
+			local scale = uiScale.Scale
+			if type(scale) ~= "number" or scale <= 0 then
+				scale = 1
+			end
+			local contentH = (pageLayout.AbsoluteContentSize.Y or 0) / scale
+			page.CanvasSize = UDim2.new(0, 0, 0, math.max(0, math.ceil(contentH + 4)))
+		end
+		pageCanvasUpdates[#pageCanvasUpdates + 1] = updatePageCanvas
+		window:_track(pageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updatePageCanvas))
+		updatePageCanvas()
 
 		tab._page = page
 		tab._button = btn
@@ -3698,17 +3725,34 @@ function Library:CreateWindow(options)
 	local moved = false
 	local minimized = false
 
+	local function refreshCanvasSizes()
+		pcall(updateTabsCanvas)
+		for i = #pageCanvasUpdates, 1, -1 do
+			local update = pageCanvasUpdates[i]
+			if type(update) == "function" then
+				pcall(update)
+			end
+		end
+	end
+
 	local function applyScale(animateIntro)
 		local vp = viewport()
 		local target = fitScale(vp)
 		winScale = target
 		if animateIntro then
 			uiScale.Scale = target * 0.92
-			tween(uiScale, 0.26, { Scale = target }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			local introTween = tween(uiScale, 0.26, { Scale = target }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			if introTween and introTween.Completed then
+				introTween.Completed:Connect(refreshCanvasSizes)
+			end
 		else
 			uiScale.Scale = target
 		end
 		updateNotifScale(vp)
+		refreshCanvasSizes()
+		-- Re-measure once more after the renderer applies the new UIScale so
+		-- the canvases never end up shorter than the real content.
+		task.defer(refreshCanvasSizes)
 		for i = #floatingButtons, 1, -1 do
 			local entry = floatingButtons[i]
 			if entry and entry.reflow then
